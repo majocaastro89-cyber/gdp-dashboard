@@ -1,151 +1,353 @@
-import streamlit as st
-import pandas as pd
-import math
-from pathlib import Path
 
-# Set the title and favicon that appear in the Browser's tab bar.
+import requests
+import pandas as pd
+import streamlit as st
+import matplotlib.pyplot as plt
+import json
+
 st.set_page_config(
-    page_title='GDP dashboard',
-    page_icon=':earth_americas:', # This is an emoji shortcode. Could be a URL too.
+    page_title="Accidentes laborales en Chile",
+    layout="wide"
 )
 
-# -----------------------------------------------------------------------------
-# Declare some useful functions.
+st.title("Accidentes laborales en Chile")
+st.caption("Fuente: Superintendencia de Seguridad Social (SUSESO)")
 
-@st.cache_data
-def get_gdp_data():
-    """Grab GDP data from a CSV file.
+url = "https://datos.gob.cl/api/3/action/datastore_search"
 
-    This uses caching to avoid having to read the file every time. If we were
-    reading from an HTTP endpoint instead of a file, it's a good idea to set
-    a maximum age to the cache with the TTL argument: @st.cache_data(ttl='1d')
-    """
+# Selección del año
 
-    # Instead of a CSV on disk, you could read from an HTTP endpoint here too.
-    DATA_FILENAME = Path(__file__).parent/'data/gdp_data.csv'
-    raw_gdp_df = pd.read_csv(DATA_FILENAME)
+anio = st.selectbox(
+    "Seleccionar año",
+    range(2025, 2020, -1)
+)
 
-    MIN_YEAR = 1960
-    MAX_YEAR = 2022
+# Obtención y procesamiento de datos
 
-    # The data above has columns like:
-    # - Country Name
-    # - Country Code
-    # - [Stuff I don't care about]
-    # - GDP for 1960
-    # - GDP for 1961
-    # - GDP for 1962
-    # - ...
-    # - GDP for 2022
-    #
-    # ...but I want this instead:
-    # - Country Name
-    # - Country Code
-    # - Year
-    # - GDP
-    #
-    # So let's pivot all those year-columns into two: Year and GDP
-    gdp_df = raw_gdp_df.melt(
-        ['Country Code'],
-        [str(x) for x in range(MIN_YEAR, MAX_YEAR + 1)],
-        'Year',
-        'GDP',
+@st.cache_data(ttl=3600, max_entries=2)
+def cargar_datos(anio):
+
+    registros = []
+    offset = 0
+    limite = 10000
+
+    while True:
+
+        parametros = {
+            "resource_id": "15014f8e-db85-48ea-ae21-e60a7bc15eb9",
+            "filters": json.dumps({"Ano": anio}),
+            "limit": limite,
+            "offset": offset,
+            "sort": "_id asc"
+        }
+
+        respuesta = requests.get(
+            url, params=parametros, timeout=60
+        )
+
+        respuesta.raise_for_status()
+
+        datos = respuesta.json()
+
+        if not datos["success"]:
+            raise ValueError("La consulta API no fue exitosa")
+
+        resultado = datos["result"]
+        bloque = resultado["records"]
+
+        registros.extend(bloque)
+
+        offset += len(bloque)
+
+        if offset >= resultado["total"]:
+            break
+
+        if not bloque:
+            raise ValueError("La descarga de datos está incompleta")
+
+    df = pd.DataFrame(registros)
+
+    if df.empty:
+        return df
+
+    for columna in [
+        "Hombre", "Mujer", "Total", "Sin informacion"
+    ]:
+        df[columna] = pd.to_numeric(
+            df[columna], errors="coerce"
+        )
+
+    return df
+
+
+try:
+    with st.spinner("Obteniendo datos de la SUSESO..."):
+        df = cargar_datos(anio)
+
+except Exception as error:
+    st.error(f"Error al cargar los datos: {error}")
+    st.stop()
+
+if df.empty:
+    st.warning("No existen registros para el año seleccionado.")
+    st.stop()
+
+st.success("Datos cargados correctamente")
+
+# Filtros interactivos
+
+st.header("Filtros de análisis")
+
+col1, col2, col3 = st.columns(3)
+
+with col1:
+
+    regiones = sorted(
+        df["Region"].dropna().unique()
     )
 
-    # Convert years from string to integers
-    gdp_df['Year'] = pd.to_numeric(gdp_df['Year'])
+    region = st.selectbox(
+        "Seleccionar región",
+        ["Todas"] + list(regiones)
+    )
 
-    return gdp_df
+with col2:
 
-gdp_df = get_gdp_data()
+    actividades = sorted(
+        df["Actividad economica (CIIU 2012)"]
+        .dropna().unique()
+    )
 
-# -----------------------------------------------------------------------------
-# Draw the actual page
+    actividad = st.selectbox(
+        "Actividad económica",
+        ["Todas"] + list(actividades)
+    )
 
-# Set the title that appears at the top of the page.
-'''
-# :earth_americas: GDP dashboard
+with col3:
 
-Browse GDP data from the [World Bank Open Data](https://data.worldbank.org/) website. As you'll
-notice, the data only goes to 2022 right now, and datapoints for certain years are often missing.
-But it's otherwise a great (and did I mention _free_?) source of data.
-'''
+    origenes = sorted(
+        df["Origen"].dropna().unique()
+    )
 
-# Add some spacing
-''
-''
+    origen = st.selectbox(
+        "Origen del accidente",
+        ["Todos"] + list(origenes)
+    )
 
-min_value = gdp_df['Year'].min()
-max_value = gdp_df['Year'].max()
+df_filtrado = df.copy()
 
-from_year, to_year = st.slider(
-    'Which years are you interested in?',
-    min_value=min_value,
-    max_value=max_value,
-    value=[min_value, max_value])
+if region != "Todas":
 
-countries = gdp_df['Country Code'].unique()
+    df_filtrado = df_filtrado[
+        df_filtrado["Region"] == region
+    ]
 
-if not len(countries):
-    st.warning("Select at least one country")
+if actividad != "Todas":
 
-selected_countries = st.multiselect(
-    'Which countries would you like to view?',
-    countries,
-    ['DEU', 'FRA', 'GBR', 'BRA', 'MEX', 'JPN'])
+    df_filtrado = df_filtrado[
+        df_filtrado["Actividad economica (CIIU 2012)"]
+        == actividad
+    ]
 
-''
-''
-''
+if origen != "Todos":
 
-# Filter the data
-filtered_gdp_df = gdp_df[
-    (gdp_df['Country Code'].isin(selected_countries))
-    & (gdp_df['Year'] <= to_year)
-    & (from_year <= gdp_df['Year'])
-]
+    df_filtrado = df_filtrado[
+        df_filtrado["Origen"] == origen
+    ]
 
-st.header('GDP over time', divider='gray')
+if df_filtrado.empty:
+    st.warning("No existen registros para los filtros seleccionados.")
+    st.stop()
 
-''
+# Indicadores principales
 
-st.line_chart(
-    filtered_gdp_df,
-    x='Year',
-    y='GDP',
-    color='Country Code',
+st.header("Indicadores principales")
+
+c1, c2, c3, c4 = st.columns(4)
+
+c1.metric(
+    "Registros",
+    len(df_filtrado)
 )
 
-''
-''
+c2.metric(
+    "Total de accidentes",
+    int(df_filtrado["Total"].sum())
+)
 
+c3.metric(
+    "Hombres",
+    int(df_filtrado["Hombre"].sum())
+)
 
-first_year = gdp_df[gdp_df['Year'] == from_year]
-last_year = gdp_df[gdp_df['Year'] == to_year]
+c4.metric(
+    "Mujeres",
+    int(df_filtrado["Mujer"].sum())
+)
 
-st.header(f'GDP in {to_year}', divider='gray')
+if df_filtrado["Total"].isna().any():
+    st.warning(
+        "Existen registros sin un total numérico válido."
+    )
 
-''
+# Gráfico 1: Evolución mensual
 
-cols = st.columns(4)
+st.subheader("Evolución mensual de accidentes")
 
-for i, country in enumerate(selected_countries):
-    col = cols[i % len(cols)]
+mensual = (
+    df_filtrado.groupby("Periodo")["Total"]
+    .sum()
+    .sort_index()
+)
 
-    with col:
-        first_gdp = first_year[first_year['Country Code'] == country]['GDP'].iat[0] / 1000000000
-        last_gdp = last_year[last_year['Country Code'] == country]['GDP'].iat[0] / 1000000000
+fig, ax = plt.subplots(figsize=(10, 4))
 
-        if math.isnan(first_gdp):
-            growth = 'n/a'
-            delta_color = 'off'
-        else:
-            growth = f'{last_gdp / first_gdp:,.2f}x'
-            delta_color = 'normal'
+mensual.plot(
+    kind="line",
+    marker="o",
+    color="steelblue",
+    ax=ax
+)
 
-        st.metric(
-            label=f'{country} GDP',
-            value=f'{last_gdp:,.0f}B',
-            delta=growth,
-            delta_color=delta_color
-        )
+ax.set_xlabel("Periodo")
+ax.set_ylabel("Cantidad de accidentes")
+ax.grid(alpha=0.3)
+
+fig.tight_layout()
+st.pyplot(fig)
+plt.close(fig)
+
+# Gráfico 2: Actividades económicas
+
+st.subheader("Actividades económicas con más accidentes")
+
+actividades_grafico = (
+    df_filtrado.groupby(
+        "Actividad economica (CIIU 2012)"
+    )["Total"]
+    .sum()
+    .nlargest(10)
+    .sort_values()
+)
+
+fig, ax = plt.subplots(figsize=(10, 5))
+
+actividades_grafico.plot(
+    kind="barh",
+    color="steelblue",
+    ax=ax
+)
+
+ax.set_xlabel("Cantidad de accidentes")
+ax.set_ylabel("")
+
+fig.tight_layout()
+st.pyplot(fig)
+plt.close(fig)
+
+# Gráfico 3: Origen del accidente
+
+st.subheader("Distribución según origen del accidente")
+
+origen_grafico = (
+    df_filtrado.groupby("Origen")["Total"]
+    .sum()
+)
+
+if origen_grafico.sum() > 0:
+
+    fig, ax = plt.subplots(figsize=(7, 4))
+
+    origen_grafico.plot(
+        kind="pie",
+        autopct="%1.1f%%",
+        colors=["steelblue", "orange"],
+        ax=ax
+    )
+
+    ax.set_ylabel("")
+
+    fig.tight_layout()
+    st.pyplot(fig)
+    plt.close(fig)
+
+else:
+    st.info("No hay accidentes para representar.")
+
+# Gráfico 4: Distribución por sexo
+
+st.subheader("Distribución de accidentes por sexo")
+
+sexo = pd.Series({
+    "Hombres": df_filtrado["Hombre"].sum(),
+    "Mujeres": df_filtrado["Mujer"].sum(),
+    "Sin información": df_filtrado["Sin informacion"].sum()
+})
+
+fig, ax = plt.subplots(figsize=(7, 4))
+
+sexo.plot(
+    kind="bar",
+    color=["steelblue", "orange", "gray"],
+    ax=ax,
+    rot=0
+)
+
+ax.set_ylabel("Cantidad de accidentes")
+
+fig.tight_layout()
+st.pyplot(fig)
+plt.close(fig)
+
+# Gráfico 5: Formas de accidentes
+
+st.subheader("Formas de accidentes más frecuentes")
+
+formas = (
+    df_filtrado.groupby("Forma del accidente")["Total"]
+    .sum()
+    .nlargest(8)
+    .sort_values()
+)
+
+fig, ax = plt.subplots(figsize=(10, 5))
+
+formas.plot(
+    kind="barh",
+    color="steelblue",
+    ax=ax
+)
+
+ax.set_xlabel("Cantidad de accidentes")
+ax.set_ylabel("")
+
+fig.tight_layout()
+st.pyplot(fig)
+plt.close(fig)
+
+# Visualización de registros
+
+st.header("Registros de accidentes")
+
+st.dataframe(
+    df_filtrado.head(100)
+)
+
+# Descarga de datos filtrados
+
+csv = df_filtrado.to_csv(
+    index=False
+).encode("utf-8-sig")
+
+st.download_button(
+    label="Descargar datos filtrados en CSV",
+    data=csv,
+    file_name=f"accidentes_{anio}.csv",
+    mime="text/csv"
+)
+
+st.divider()
+
+st.caption(
+    "Proyecto académico DataViz Python - Solemne II"
+)
